@@ -6,16 +6,11 @@ import grit.guidance.domain.course.entity.Semester;
 import grit.guidance.domain.user.dto.*; // 위에서 만든 DTO들을 임포트
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.hc.client5.http.classic.HttpClient;
-import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
-import org.apache.hc.client5.http.cookie.CookieStore;
-import org.apache.hc.client5.http.cookie.BasicCookieStore;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import org.springframework.http.*;
-import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -36,23 +31,9 @@ import java.util.stream.Collectors;
 public class UsersCrawlingService {
 
     private final ObjectMapper objectMapper;
+    private final HansungPortalClient portalClient;
 
     private static final String HANSUNG_INFO_URL = "https://info.hansung.ac.kr";
-
-    /**
-     * RestTemplate을 매번 새로 생성하여 쿠키 충돌 방지
-     */
-    RestTemplate createFreshRestTemplate() {
-        CookieStore cookieStore = new BasicCookieStore();
-        HttpClient httpClient = HttpClientBuilder.create()
-                .setDefaultCookieStore(cookieStore)
-                .disableRedirectHandling()
-                .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36")
-                .build();
-
-        HttpComponentsClientHttpRequestFactory requestFactory = new HttpComponentsClientHttpRequestFactory(httpClient);
-        return new RestTemplate(requestFactory);
-    }
 
     /**
      * 한성대학교 데이터 크롤링 (기본 메서드)
@@ -61,7 +42,7 @@ public class UsersCrawlingService {
         log.info("=== 크롤링 시작 ===");
         
         // 매번 새로운 RestTemplate 생성
-        RestTemplate restTemplate = createFreshRestTemplate();
+        RestTemplate restTemplate = portalClient.createRestTemplate();
 
         // 1. 로그인 요청
         HttpHeaders loginHeaders = new HttpHeaders();
@@ -84,26 +65,20 @@ public class UsersCrawlingService {
             if (cookies == null || cookies.stream().noneMatch(c -> c.contains("ssotoken"))) {
                 throw new IllegalArgumentException("로그인에 실패했습니다. 학번 또는 비밀번호를 확인해주세요.");
             }
-            String sessionCookie = String.join("; ", cookies);
             try {
-                return fetchAcademicData(restTemplate, studentId, sessionCookie);
+                return fetchAcademicData(restTemplate, studentId);
             } finally {
-                logoutFromHansung(sessionCookie);
+                logoutFromHansung(restTemplate);
             }
         } catch (HttpClientErrorException.Forbidden e) {
             throw new PortalAccessBlockedException();
         }
     }
 
-    private HansungDataResponse fetchAcademicData(
-            RestTemplate restTemplate, String studentId, String sessionCookie) throws Exception {
+    private HansungDataResponse fetchAcademicData(RestTemplate restTemplate, String studentId) throws Exception {
         // 2. 메인 페이지 GET (사용자 정보 파싱)
-        HttpHeaders mainPageHeaders = new HttpHeaders();
-        mainPageHeaders.add(HttpHeaders.COOKIE, sessionCookie);
-        ResponseEntity<byte[]> mainPageResponse = restTemplate.exchange(
+        ResponseEntity<byte[]> mainPageResponse = restTemplate.getForEntity(
                 HANSUNG_INFO_URL + "/jsp_21/index.jsp",
-                HttpMethod.GET,
-                new HttpEntity<>(mainPageHeaders),
                 byte[].class
         );
         String mainPageHtml = readPortalHtml(mainPageResponse.getBody());
@@ -111,7 +86,6 @@ public class UsersCrawlingService {
 
         // 3. 성적 페이지 GET 및 파싱
         HttpHeaders gradePageHeaders = new HttpHeaders();
-        gradePageHeaders.add(HttpHeaders.COOKIE, sessionCookie);
         gradePageHeaders.add(HttpHeaders.REFERER, HANSUNG_INFO_URL + "/index.jsp");
         ResponseEntity<byte[]> gradePageResponse = restTemplate.exchange(
                 HANSUNG_INFO_URL + "/jsp_21/student/grade/total_grade.jsp",
@@ -130,7 +104,7 @@ public class UsersCrawlingService {
         log.info("파싱된 학년: {}, 학기: {}", grade, semester);
 
         // 4. 시간표 데이터 크롤링
-        List<TimetableEventDto> rawEvents = fetchTimetableEvents(studentId, sessionCookie);
+        List<TimetableEventDto> rawEvents = fetchTimetableEvents(restTemplate, studentId);
         List<String> enrolledCourseNames = rawEvents.stream()
                 .map(TimetableEventDto::title)
                 .filter(title -> title != null && !title.trim().isEmpty())
@@ -173,14 +147,11 @@ public class UsersCrawlingService {
     /**
      * 한성대 사이트에서 로그아웃 처리
      */
-    private void logoutFromHansung(String sessionCookie) {
+    private void logoutFromHansung(RestTemplate restTemplate) {
         try {
             HttpHeaders logoutHeaders = new HttpHeaders();
-            logoutHeaders.add(HttpHeaders.COOKIE, sessionCookie);
             logoutHeaders.add(HttpHeaders.REFERER, HANSUNG_INFO_URL + "/index.jsp");
             
-            // 새로운 RestTemplate 사용
-            RestTemplate restTemplate = createFreshRestTemplate();
             restTemplate.exchange(
                 HANSUNG_INFO_URL + "/servlet/s_gong.gong_logout",
                 HttpMethod.GET,
@@ -384,12 +355,11 @@ public class UsersCrawlingService {
     /**
      * 현재 수강 중인 과목들을 시간표에서 크롤링하여 과목명 리스트를 반환
      */
-    private List<TimetableEventDto> fetchTimetableEvents(String studentId, String sessionCookie) throws Exception {
+    private List<TimetableEventDto> fetchTimetableEvents(RestTemplate restTemplate, String studentId) throws Exception {
         String timetableDataUrl = HANSUNG_INFO_URL + "/jsp_21/student/kyomu/dae_sigan_main_data.jsp";
 
         HttpHeaders timetableHeaders = new HttpHeaders();
         timetableHeaders.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        timetableHeaders.add(HttpHeaders.COOKIE, sessionCookie);
         timetableHeaders.add(HttpHeaders.REFERER, HANSUNG_INFO_URL + "/jsp_21/student/kyomu/dae_h_siganpyo.jsp");
 
         MultiValueMap<String, String> timetableBody = new LinkedMultiValueMap<>();
@@ -397,8 +367,6 @@ public class UsersCrawlingService {
 
         HttpEntity<MultiValueMap<String, String>> timetableRequest = new HttpEntity<>(timetableBody, timetableHeaders);
 
-        // 새로운 RestTemplate 사용
-        RestTemplate restTemplate = createFreshRestTemplate();
         ResponseEntity<byte[]> response = restTemplate.postForEntity(timetableDataUrl, timetableRequest, byte[].class);
         byte[] body = response.getBody();
         if (readPortalHtml(body).stripLeading().startsWith("<")) {

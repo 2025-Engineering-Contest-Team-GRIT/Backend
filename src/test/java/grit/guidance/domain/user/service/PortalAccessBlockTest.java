@@ -29,14 +29,15 @@ class PortalAccessBlockTest {
     private static final byte[] BLOCK_PAGE = "<h2>보안 정책에 따라 차단되었습니다</h2>"
             .getBytes(StandardCharsets.UTF_8);
 
-    private final UsersCrawlingService crawler = spy(new UsersCrawlingService(new ObjectMapper()));
+    private final HansungPortalClient portalClient = mock(HansungPortalClient.class);
+    private final UsersCrawlingService crawler = new UsersCrawlingService(new ObjectMapper(), portalClient);
     private MockRestServiceServer portal;
 
     @BeforeEach
     void setUp() {
         RestTemplate restTemplate = new RestTemplate();
         portal = MockRestServiceServer.bindTo(restTemplate).build();
-        doReturn(restTemplate).when(crawler).createFreshRestTemplate();
+        when(portalClient.createRestTemplate()).thenReturn(restTemplate);
     }
 
     @Test
