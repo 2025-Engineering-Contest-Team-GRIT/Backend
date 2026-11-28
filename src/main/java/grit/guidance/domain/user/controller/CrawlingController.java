@@ -2,6 +2,7 @@ package grit.guidance.domain.user.controller;
 
 import grit.guidance.domain.user.dto.ErrorResponse;
 import grit.guidance.domain.user.dto.LoginRequest;
+import grit.guidance.domain.user.service.PortalAccessBlockedException;
 import grit.guidance.domain.user.service.UsersCrawlingService;
 import grit.guidance.domain.user.service.LoginService;
 import grit.guidance.domain.user.repository.UserTrackRepository;
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -34,11 +36,12 @@ public class CrawlingController {
     @ApiResponses(value = {
         @ApiResponse(responseCode = "200", description = "크롤링 성공"),
         @ApiResponse(responseCode = "400", description = "잘못된 요청 (학번/비밀번호 오류)"),
+        @ApiResponse(responseCode = "503", description = "한성대 종합정보시스템에서 연동 요청을 차단함"),
         @ApiResponse(responseCode = "500", description = "서버 오류")
     })
     public ResponseEntity<?> crawlUserData(@RequestBody LoginRequest request) {
         try {
-            log.info("크롤링 요청 시작: studentId={}", request.studentId());
+            log.info("학사 정보 연동 요청 시작");
             
             // 크롤링 실행
             var hansungData = crawlingService.fetchHansungData(request.studentId(), request.password());
@@ -73,6 +76,10 @@ public class CrawlingController {
             
             return ResponseEntity.ok().body(new CrawlingResponse(200, "크롤링이 완료되었습니다.", track1, track2));
             
+        } catch (PortalAccessBlockedException e) {
+            log.warn("한성대 종합정보시스템에서 학사 정보 연동 요청을 차단했습니다.");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new ErrorResponse(HttpStatus.SERVICE_UNAVAILABLE.value(), e.getMessage()));
         } catch (IllegalArgumentException e) {
             log.warn("크롤링 실패 - 잘못된 인증: {}", e.getMessage());
             ErrorResponse errorResponse = new ErrorResponse(400, e.getMessage());
