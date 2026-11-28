@@ -2,6 +2,7 @@ package grit.guidance.domain.course.service;
 
 import grit.guidance.domain.course.entity.Course;
 import grit.guidance.domain.course.repository.CourseRepository;
+import grit.guidance.global.http.HansungRequestPacer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jsoup.Jsoup;
@@ -20,6 +21,7 @@ import java.util.List;
 public class CourseDescriptionCrawlingService {
 
     private final CourseRepository courseRepository;
+    private final HansungRequestPacer requests = new HansungRequestPacer();
     
     // 4개 트랙 URL
     private static final String[] TRACK_URLS = {
@@ -46,6 +48,9 @@ public class CourseDescriptionCrawlingService {
             int failCount = 0;
             
             for (Course course : coursesWithoutDescription) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
                 try {
                     String description = crawlCourseDescriptionFromAllTracks(course.getCourseCode(), course.getCourseName());
                     
@@ -59,9 +64,6 @@ public class CourseDescriptionCrawlingService {
                         failCount++;
                         log.warn("과목 설명을 찾을 수 없음: {} - {}", course.getCourseCode(), course.getCourseName());
                     }
-                    
-                    // 서버 부하 방지를 위한 대기
-                    Thread.sleep(1000);
                     
                 } catch (Exception e) {
                     failCount++;
@@ -79,13 +81,16 @@ public class CourseDescriptionCrawlingService {
     //4개 트랙에서 과목 설명을 찾아서 크롤링 (첫 번째로 찾은 설명을 반환)
     public String crawlCourseDescriptionFromAllTracks(String courseId, String courseName) {
         for (String trackUrl : TRACK_URLS) {
+            if (Thread.currentThread().isInterrupted()) {
+                return null;
+            }
             try {
                 log.info("트랙에서 과목 검색: {} - {} (URL: {})", courseId, courseName, trackUrl);
                 
-                Document doc = Jsoup.connect(trackUrl)
+                Document doc = requests.execute(() -> Jsoup.connect(trackUrl)
                         .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                         .timeout(15000)
-                        .get();
+                        .get());
                 
                 // 과목 목록에서 해당 과목 찾기
                 Elements courseElements = doc.select("table tr");
@@ -138,10 +143,10 @@ public class CourseDescriptionCrawlingService {
 
     private String crawlDescriptionFromDetailPage(String detailUrl) {
         try {
-            Document doc = Jsoup.connect(detailUrl)
+            Document doc = requests.execute(() -> Jsoup.connect(detailUrl)
                     .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                     .timeout(10000)
-                    .get();
+                    .get());
             
             // 상세 페이지에서 설명 찾기 - 여러 방법 시도
             String description = null;
