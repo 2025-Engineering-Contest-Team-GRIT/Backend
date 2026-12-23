@@ -9,6 +9,10 @@ import org.springframework.web.client.RestTemplate;
 @Component
 public class HansungPortalClient {
     RestTemplate createRestTemplate() {
+        return new RestTemplate(createRequestFactory());
+    }
+
+    public HttpComponentsClientHttpRequestFactory createRequestFactory() {
         var httpClient = HttpClientBuilder.create()
                 .setDefaultCookieStore(new BasicCookieStore())
                 .disableRedirectHandling()
@@ -16,6 +20,9 @@ public class HansungPortalClient {
                 .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36")
                 .build();
 
-        return new RestTemplate(new HttpComponentsClientHttpRequestFactory(httpClient));
+        var factory = new HttpComponentsClientHttpRequestFactory(httpClient);
+        factory.setConnectTimeout(java.time.Duration.ofSeconds(5));
+        factory.setReadTimeout(java.time.Duration.ofSeconds(12));
+        return factory;
     }
 }

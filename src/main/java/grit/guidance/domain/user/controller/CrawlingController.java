@@ -68,12 +68,12 @@ public class CrawlingController {
                     }
                 }
             } catch (Exception e) {
-                log.warn("트랙 정보 조회 실패: {}", e.getMessage());
+                log.warn("기존 트랙 조회 실패");
             }
-            
-            log.info("크롤링 및 데이터 저장 완료: studentId={}, track1={}, track2={}", 
-                    request.studentId(), track1, track2);
-            
+            var names = hansungData.userInfo().tracks();
+            if (track1 == null && !names.isEmpty()) track1 = names.getFirst();
+            if (track2 == null && names.size() > 1) track2 = names.get(1);
+
             return ResponseEntity.ok().body(new CrawlingResponse(200, "크롤링이 완료되었습니다.", track1, track2));
             
         } catch (PortalAccessBlockedException e) {
@@ -81,11 +81,10 @@ public class CrawlingController {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(new ErrorResponse(HttpStatus.SERVICE_UNAVAILABLE.value(), e.getMessage()));
         } catch (IllegalArgumentException e) {
-            log.warn("크롤링 실패 - 잘못된 인증: {}", e.getMessage());
             ErrorResponse errorResponse = new ErrorResponse(400, e.getMessage());
             return ResponseEntity.badRequest().body(errorResponse);
         } catch (Exception e) {
-            log.error("크롤링 중 오류 발생: {}", e.getMessage(), e);
+            log.error("학사 요청 처리 중 오류 발생");
             ErrorResponse errorResponse = new ErrorResponse(500, "크롤링 중 오류가 발생했습니다.");
             return ResponseEntity.status(500).body(errorResponse);
         }

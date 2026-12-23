@@ -1,6 +1,7 @@
 package grit.guidance.domain.user.service;
 
 import grit.guidance.domain.course.entity.Course;
+import grit.guidance.domain.roadmap.planner.PlannerAcademicStore;
 import grit.guidance.domain.course.entity.Semester;
 import grit.guidance.domain.course.entity.Track;
 import grit.guidance.domain.course.repository.CourseRepository;
@@ -22,7 +23,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -39,6 +39,7 @@ public class UserAcademicInfoSyncService {
 
     private final UsersCrawlingService crawlingService;
     private final UsersRepository usersRepository;
+    private final PlannerAcademicStore plannerAcademicStore;
     private final CourseRepository courseRepository;
     private final TrackRepository trackRepository;
     private final UserTrackRepository userTrackRepository;
@@ -50,9 +51,7 @@ public class UserAcademicInfoSyncService {
     public void syncHansungInfo(String studentId, String password) {
         try {
             // 1. 크롤링 서비스 호출하여 데이터 가져오기
-            log.info("{} 학번 학생의 정보 크롤링을 시작합니다.", studentId);
             HansungDataResponse crawledData = crawlingService.fetchHansungData(studentId, password);
-            log.info("{} 학생({})의 정보 크롤링을 완료했습니다.", crawledData.userInfo().name(), studentId);
 
             // 2. 사용자 정보 찾기 또는 신규 생성
             Users users = usersRepository.findByStudentId(studentId)
@@ -62,32 +61,22 @@ public class UserAcademicInfoSyncService {
             users.updateGpa(parseGpa(crawledData.grades().creditSummary()));
             users.updateEarnedCredits(parseEarnedCredits(crawledData.grades().creditSummary()));
             users.updateTimetable(crawledData.timetableJson());
-            
-            log.info("크롤링된 학년: {}, 학기: {}", crawledData.grade(), crawledData.semester());
-            
+
             if (crawledData.grade() != null) {
-                log.info("학년 업데이트 실행: {} -> {}", users.getGrade(), crawledData.grade());
                 users.updateGrade(crawledData.grade());
             } else {
                 log.warn("크롤링된 학년이 null입니다!");
             }
             if (crawledData.semester() != null) {
-                log.info("학기 업데이트 실행: {} -> {}", users.getSemester(), crawledData.semester());
                 users.updateSemester(crawledData.semester());
             } else {
                 log.warn("크롤링된 학기가 null입니다!");
             }
             users.updateLastCrawlTime();
-            log.info("{} 학생의 GPA 정보를 {}로 업데이트했습니다.", users.getStudentId(), users.getGpa());
-            log.info("{} 학생의 취득학점을 {}로 업데이트했습니다.", users.getStudentId(), users.getEarnedCredits());
-            log.info("{} 학생의 시간표 정보를 업데이트했습니다.", users.getStudentId());
-            log.info("{} 학생의 학년을 {}로 업데이트했습니다.", users.getStudentId(), users.getGrade());
-            log.info("{} 학생의 학기를 {}로 업데이트했습니다.", users.getStudentId(), users.getSemester());
 
             // 4. 기존 이수 내역 및 트랙 정보 삭제 (최신 정보로 덮어쓰기 위해)
             completedCourseRepository.deleteByUsers(users);
             userTrackRepository.deleteByUsers(users);
-            log.info("{} 학생의 기존 이수 내역 및 트랙 정보를 삭제했습니다.", users.getStudentId());
 
             // 5. 새로 크롤링한 트랙 정보 저장
             saveUserTracks(users, crawledData.userInfo().tracks());
@@ -101,53 +90,22 @@ public class UserAcademicInfoSyncService {
 
             // ⭐ GraduationRequirement 저장 로직 추가
             saveOrUpdateGraduationRequirement(users);
+            plannerAcademicStore.refresh(users, crawledData);
 
-            log.info("{} 학생 정보 동기화 완료", studentId);
-
-            log.info("{} 학생 정보 동기화 완료", studentId);
+            log.info("학사 정보 동기화 완료");
 
         } catch (Exception e) {
-            log.error("{} 학생 정보 동기화 중 오류 발생", studentId, e);
+            log.error("학사 정보 동기화 실패");
             throw new RuntimeException("사용자 정보 동기화에 실패했습니다.", e);
         }
     }
 
     @Transactional
     public void saveOrUpdateCrawlingGraduationData(Users user, HansungDataResponse crawledData) {
-        MajorRequiredCreditsResponse majorCredits = crawledData.majorCredits();
-        Integer totalCompletedCredits = parseEarnedCredits(crawledData.grades().creditSummary());
-
-        Optional<grit.guidance.domain.graduation.entity.CrawlingGraduation> existingData = crawlingGraduationRepository.findByUsers(user);
-
-        if (existingData.isPresent()) {
-            CrawlingGraduation data = existingData.get();
-            data.updateCrawlingData(
-                    totalCompletedCredits,
-                    Integer.parseInt(majorCredits.getTrack1().getMajorBasic()),
-                    Integer.parseInt(majorCredits.getTrack1().getMajorRequired()),
-                    Integer.parseInt(majorCredits.getTrack1().getMajorSubtotal()),
-                    Integer.parseInt(majorCredits.getTrack2().getMajorBasic()),
-                    Integer.parseInt(majorCredits.getTrack2().getMajorRequired()),
-                    Integer.parseInt(majorCredits.getTrack2().getMajorSubtotal()),
-                    Integer.parseInt(majorCredits.getTotal().getCompleted()),
-                    Integer.parseInt(majorCredits.getTotal().getRequired().replaceAll("\\D", ""))
-            );
-        } else {
-            CrawlingGraduation newData = CrawlingGraduation.builder()
-                    .users(user)
-                    .totalCompletedCredits(totalCompletedCredits)
-                    .track1MajorBasic(Integer.parseInt(majorCredits.getTrack1().getMajorBasic()))
-                    .track1MajorRequired(Integer.parseInt(majorCredits.getTrack1().getMajorRequired()))
-                    .track1MajorSubtotal(Integer.parseInt(majorCredits.getTrack1().getMajorSubtotal()))
-                    .track2MajorBasic(Integer.parseInt(majorCredits.getTrack2().getMajorBasic()))
-                    .track2MajorRequired(Integer.parseInt(majorCredits.getTrack2().getMajorRequired()))
-                    .track2MajorSubtotal(Integer.parseInt(majorCredits.getTrack2().getMajorSubtotal()))
-                    .totalMajorCompleted(Integer.parseInt(majorCredits.getTotal().getCompleted()))
-                    .totalMajorRequired(Integer.parseInt(majorCredits.getTotal().getRequired().replaceAll("\\D", "")))
-                    .build();
-            crawlingGraduationRepository.save(newData);
-        }
-        log.info("{} 학생의 크롤링된 졸업 학점 정보를 저장/업데이트했습니다.", user.getStudentId());
+        var record = crawlingGraduationRepository.findByUsers(user)
+                .orElseGet(() -> CrawlingGraduation.builder().users(user).build());
+        record.sync(crawledData);
+        crawlingGraduationRepository.save(record);
     }
 
     // ⭐ GraduationRequirement 객체를 생성하고 저장하는 메소드
@@ -177,32 +135,16 @@ public class UserAcademicInfoSyncService {
                     .awardOrCertificateReceived(false)
                     .build();
             graduationRequirementRepository.save(newRequirement);
-            log.info("{} 학생의 졸업 요건 정보를 새로 생성했습니다.", user.getStudentId());
         }
     }
 
-
-    // 이 메서드는 기존대로 유지
-// UserAcademicInfoSyncService.java의 saveUserTracks 메서드
-    private void saveUserTracks(Users users, List<String> crawledTrackNames) {
-        List<UserTrack> newUserTracks = new ArrayList<>();
-        if (!crawledTrackNames.isEmpty()) {
-            // 첫 번째 트랙을 PRIMARY로 설정
-            Track primaryTrack = trackRepository.findByTrackName(crawledTrackNames.get(0))
-                    .orElseThrow(() -> new IllegalStateException("DB에 존재하지 않는 트랙입니다: " + crawledTrackNames.get(0)));
-            // ⭐ 수정: UserTrack.TrackType -> TrackType
-            newUserTracks.add(UserTrack.builder().users(users).track(primaryTrack).trackType(TrackType.PRIMARY).build());
-
-            // 두 번째 트랙이 있다면 SECONDARY로 설정
-            if (crawledTrackNames.size() > 1) {
-                Track secondaryTrack = trackRepository.findByTrackName(crawledTrackNames.get(1))
-                        .orElseThrow(() -> new IllegalStateException("DB에 존재하지 않는 트랙입니다: " + crawledTrackNames.get(1)));
-                // ⭐ 수정: UserTrack.TrackType -> TrackType
-                newUserTracks.add(UserTrack.builder().users(users).track(secondaryTrack).trackType(TrackType.SECONDARY).build());
-            }
+    private void saveUserTracks(Users users, List<String> names) {
+        // Keep the original position even if only the second track exists in the legacy table.
+        for (int i = 0; i < Math.min(2, names.size()); i++) {
+            TrackType type = i == 0 ? TrackType.PRIMARY : TrackType.SECONDARY;
+            trackRepository.findByTrackName(names.get(i)).ifPresent(track ->
+                    userTrackRepository.save(UserTrack.builder().users(users).track(track).trackType(type).build()));
         }
-        userTrackRepository.saveAll(newUserTracks);
-        log.info("{} 학생의 트랙 정보를 {}개 저장했습니다.", users.getStudentId(), newUserTracks.size());
     }
 
     // ⭐ saveCompletedCourses 메서드 수정
@@ -234,10 +176,6 @@ public class UserAcademicInfoSyncService {
                                         track = trackRepository.findByTrackName(actualTrackName).orElse(null);
                                     }
 
-                                    if (track == null) {
-                                        log.warn("DB에 존재하지 않는 트랙 이름입니다: {}({}). 해당 트랙 정보를 저장하지 않습니다.",
-                                                trackStatus, course.getCourseName());
-                                    }
                                 }
 
                                 CompletedGrade gradeEnum = parseGradeFromString(courseGrade.grade());
@@ -258,8 +196,6 @@ public class UserAcademicInfoSyncService {
                                         .gradePoint(gradeEnum.getGradePoint())
                                         .build();
                             } else {
-                                log.warn("DB에 존재하지 않는 과목 코드입니다: {}({}). 이수 내역에 추가하지 않습니다.",
-                                        courseGrade.name(), courseGrade.code());
                                 return null;
                             }
                         }))
@@ -267,7 +203,6 @@ public class UserAcademicInfoSyncService {
                 .collect(Collectors.toList());
 
         completedCourseRepository.saveAll(newCompletedCourses);
-        log.info("{} 학생의 이수 과목 정보를 {}개 저장했습니다.", user.getStudentId(), newCompletedCourses.size());
     }
 
     private BigDecimal parseGpa(Map<String, String> creditSummary) {
@@ -276,7 +211,6 @@ public class UserAcademicInfoSyncService {
         try {
             return new BigDecimal(gpaString);
         } catch (NumberFormatException e) {
-            log.warn("평균평점 '{}'을 숫자로 변환할 수 없습니다. 0.0으로 처리합니다.", gpaString);
             return BigDecimal.ZERO;
         }
     }
@@ -286,7 +220,6 @@ public class UserAcademicInfoSyncService {
         try {
             return Integer.parseInt(earnedCreditsString);
         } catch (NumberFormatException e) {
-            log.warn("취득학점 '{}'을 숫자로 변환할 수 없습니다. 0으로 처리합니다.", earnedCreditsString);
             return 0;
         }
     }
@@ -333,13 +266,10 @@ public class UserAcademicInfoSyncService {
             case "P", "Pass", "인정" -> CompletedGrade.PASS; // "인정" 추가
             case "F", "Fail" -> CompletedGrade.F;
             default -> {
-                log.warn("알 수 없는 성적'{}'을 F로 처리합니다.", gradeString);
                 yield CompletedGrade.F;
             }
         };
     }
-
-
 
     // ⭐⭐ 새로 추가된 로직: "제1트랙"을 실제 트랙 이름으로 변환 ⭐⭐
     private String getActualTrackNameFromStatus(String studentId, String trackStatus) {
@@ -379,7 +309,6 @@ public class UserAcademicInfoSyncService {
     private int calculateGradeLevelByYear(int year, List<Integer> years) {
         int index = years.indexOf(year);
         if (index == -1) {
-            log.warn("연도 {}가 리스트에 없습니다. 1학년으로 처리합니다.", year);
             return 1;
         }
         
@@ -387,11 +316,9 @@ public class UserAcademicInfoSyncService {
         
         // 4학년을 초과하는 경우 4학년으로 제한
         if (gradeLevel > 4) {
-            log.warn("계산된 학년 {}이 4를 초과합니다. 4학년으로 제한합니다.", gradeLevel);
             return 4;
         }
         
-        log.debug("연도 {} -> {}학년", year, gradeLevel);
         return gradeLevel;
     }
 }

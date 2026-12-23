@@ -116,8 +116,6 @@ public class RoadmapController {
     @Operation(summary = "과목 추천", description = "사용자의 트랙과 학습 스타일에 따라 과목을 추천합니다.")
     public ResponseEntity<Map<String, Object>> recommendCourses(@RequestBody CourseRecommendationRequest request) {
         try {
-            log.info("과목 추천 요청: studentId={}, trackIds={}, learningStyle={}, advancedSettings={}",
-                    request.getStudentId(), request.getTrackIds(), request.getLearningStyle(), request.getAdvancedSettings());
 
             // 1단계: 필수 과목 목록 확보 (규칙 기반 필터링)
             List<Map<String, Object>> mandatoryCourses = courseEmbeddingService.getMandatoryCourses(request.getTrackIds(), request.getStudentId());
@@ -153,8 +151,6 @@ public class RoadmapController {
     @Operation(summary = "통합 로드맵 추천", description = "1단계 필수과목 + 2단계 유사도검색 + LLM 로드맵 추천을 통합하고 추천 결과를 저장합니다.")
     public ResponseEntity<Map<String, Object>> recommendRoadmap(@RequestBody CourseRecommendationRequest request) {
         try {
-            log.info("통합 로드맵 추천 요청: studentId={}, trackIds={}, learningStyle={}, advancedSettings={}",
-                    request.getStudentId(), request.getTrackIds(), request.getLearningStyle(), request.getAdvancedSettings());
 
             // 통합 로드맵 추천 (1단계 + 2단계 + LLM)
             Map<String, Object> response = courseEmbeddingService.getIntegratedRoadmapRecommendation(
@@ -169,7 +165,6 @@ public class RoadmapController {
                         request.getTrackIds(), 
                         roadMap
                 );
-                log.info("로드맵 추천 결과 저장 완료 - studentId: {}", request.getStudentId());
             }
 
             // 응답 메시지 수정
@@ -232,16 +227,13 @@ public class RoadmapController {
             HttpServletRequest request) {
         
         try {
-            log.info("로드맵 요청 - Authorization 헤더: {}", authorization);
             
             // JWT 토큰 검증
             if (authorization == null || !authorization.startsWith("Bearer ")) {
-                log.warn("Authorization 헤더가 없거나 Bearer 형식이 아님: {}", authorization);
                 return ResponseEntity.status(401).body(RoadmapResponseDto.unauthorized());
             }
 
             String token = authorization.substring(7); // "Bearer " 제거
-            log.info("추출된 토큰: {}", token);
             
             // 토큰 유효성 검증
             if (!jwtService.validateToken(token)) {
@@ -250,7 +242,6 @@ public class RoadmapController {
             }
             
             String studentId = jwtService.getStudentIdFromToken(token);
-            log.info("토큰에서 추출된 학번: {}", studentId);
             
             if (studentId == null || studentId.trim().isEmpty()) {
                 log.warn("학번이 null이거나 빈 문자열");

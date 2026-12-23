@@ -3,6 +3,7 @@ package grit.guidance.domain.user.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import grit.guidance.domain.course.entity.Semester;
+import grit.guidance.domain.graduation.entity.PortalGraduation;
 import grit.guidance.domain.user.dto.*; // 위에서 만든 DTO들을 임포트
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -39,9 +40,13 @@ public class UsersCrawlingService {
      * 한성대학교 데이터 크롤링 (기본 메서드)
      */
     public HansungDataResponse fetchHansungData(String studentId, String password) throws Exception {
-        log.info("=== 크롤링 시작 ===");
-        
-        // 매번 새로운 RestTemplate 생성
+        try (var session = signIn(studentId, password)) {
+            return session.academic();
+        }
+    }
+
+    // 기존 사용자 로그인과 학사 연동이 같은 요청 전용 세션을 사용한다.
+    PortalSession signIn(String studentId, String password) {
         RestTemplate restTemplate = portalClient.createRestTemplate();
 
         // 1. 로그인 요청
@@ -62,16 +67,62 @@ public class UsersCrawlingService {
                 readPortalHtml(loginResponse.getBody());
             }
             List<String> cookies = loginResponse.getHeaders().get(HttpHeaders.SET_COOKIE);
-            if (cookies == null || cookies.stream().noneMatch(c -> c.contains("ssotoken"))) {
+            if (cookies == null || cookies.stream().noneMatch(c -> c.matches("(?i)^ssotoken=[^;\\s\"]+.*"))) {
                 throw new IllegalArgumentException("로그인에 실패했습니다. 학번 또는 비밀번호를 확인해주세요.");
             }
-            try {
-                return fetchAcademicData(restTemplate, studentId);
-            } finally {
-                logoutFromHansung(restTemplate);
-            }
+            return new PortalSession(restTemplate, studentId);
         } catch (HttpClientErrorException.Forbidden e) {
             throw new PortalAccessBlockedException();
+        }
+    }
+
+    final class PortalSession implements AutoCloseable {
+        private final RestTemplate client;
+        private final String studentId;
+
+        private PortalSession(RestTemplate client, String studentId) {
+            this.client = client;
+            this.studentId = studentId;
+        }
+
+        HansungDataResponse academic() throws Exception {
+            try {
+                return fetchAcademicData(client, studentId);
+            } catch (HttpClientErrorException.Forbidden e) {
+                throw new PortalAccessBlockedException();
+            }
+        }
+
+        PortalGraduation graduation() {
+            var main = client.getForEntity(HANSUNG_INFO_URL + "/jsp_21/index.jsp", byte[].class);
+            return fetchGraduation(client, parseUserInfoHtml(readPortalHtml(main.getBody())));
+        }
+
+        @Override public void close() {
+            logoutFromHansung(client);
+        }
+    }
+
+    private PortalGraduation fetchGraduation(RestTemplate client, UserInfoResponse profile) {
+        if (profile.name() == null || profile.name().isBlank()) return null;
+        return GraduationPortal.parse(profile.tracks(),
+                graduationPage(client, profile, GraduationPortal.REQUIREMENTS),
+                graduationPage(client, profile, GraduationPortal.ASSESSMENT));
+    }
+
+    private Document graduationPage(RestTemplate client, UserInfoResponse profile, String path) {
+        var headers = new HttpHeaders();
+        headers.set(HttpHeaders.REFERER, HANSUNG_INFO_URL + "/jsp_21/index.jsp");
+        try {
+            var response = client.exchange(HANSUNG_INFO_URL + path, HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
+            if (!response.getStatusCode().is2xxSuccessful()) return null;
+            String html = readPortalHtml(response.getBody());
+            if (!profile.equals(parseUserInfoHtml(html))) return null;
+            return Jsoup.parse(html);
+        } catch (RuntimeException ex) {
+            // 메뉴 이용 대상이 아니거나 일시적으로 응답을 받지 못해도 기존 학사 연동은 계속한다.
+            log.warn("종정시 졸업 정보 일부 조회 불가");
+            return null;
         }
     }
 
@@ -101,7 +152,7 @@ public class UsersCrawlingService {
         log.info("학년과 학기 정보 파싱 시작");
         Integer grade = parseGradeFromHtml(gradePageHtml);
         Semester semester = calculateCurrentSemester();
-        log.info("파싱된 학년: {}, 학기: {}", grade, semester);
+
 
         // 4. 시간표 데이터 크롤링
         List<TimetableEventDto> rawEvents = fetchTimetableEvents(restTemplate, studentId);
@@ -124,7 +175,8 @@ public class UsersCrawlingService {
                 enrolledCourseNames,
                 timetableJson,
                 grade,
-                semester
+                semester,
+                fetchGraduation(restTemplate, userInfo)
         );
     }
 
@@ -161,7 +213,7 @@ public class UsersCrawlingService {
             
             log.info("한성대 사이트 로그아웃 요청 완료");
         } catch (Exception e) {
-            log.warn("한성대 사이트 로그아웃 중 오류: {}", e.getMessage());
+            log.warn("한성대 사이트 로그아웃 중 오류");
         }
     }
 
@@ -233,7 +285,7 @@ public class UsersCrawlingService {
      */
     private Integer parseGradeFromHtml(String html) {
         Document doc = Jsoup.parse(html);
-        // "변정원 (2271187) 컴퓨터공학부 3 학년 복학" 형태에서 학년 추출
+        // 성적표 제목에서 학년만 추출
         Element strongElement = doc.selectFirst("strong.objHeading_h3");
         if (strongElement != null) {
             String text = strongElement.text();
@@ -241,9 +293,7 @@ public class UsersCrawlingService {
             java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("(\\d+)\\s*학년");
             java.util.regex.Matcher matcher = pattern.matcher(text);
             if (matcher.find()) {
-                Integer grade = Integer.parseInt(matcher.group(1));
-                log.info("파싱된 학년: {}", grade);
-                return grade;
+                return Integer.parseInt(matcher.group(1));
             } else {
                 log.warn("학년 패턴을 찾을 수 없음");
             }
@@ -467,7 +517,7 @@ public class UsersCrawlingService {
                 case SUNDAY -> "일";
             };
         } catch (Exception e) {
-            log.warn("날짜 파싱 실패: {}", dateTime);
+            log.warn("날짜 파싱 실패");
             return "";
         }
     }
@@ -488,7 +538,7 @@ public class UsersCrawlingService {
             }
             return dateTime;
         } catch (Exception e) {
-            log.warn("시간 파싱 실패: {}", dateTime);
+            log.warn("시간 파싱 실패");
             return "";
         }
     }

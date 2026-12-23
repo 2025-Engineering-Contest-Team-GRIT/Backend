@@ -1,11 +1,8 @@
 package grit.guidance.domain.user.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import grit.guidance.domain.user.dto.HansungDataResponse;
 import io.github.cdimascio.dotenv.Dotenv;
-import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,12 +11,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
+@EnabledIfEnvironmentVariable(named = "RUN_PERSONAL_PORTAL_TEST", matches = "true")
 class UsersCrawlingServiceTest {
 
     @Autowired
     private UsersCrawlingService crawlingService;
-
-    private final ObjectMapper objectMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
     @Test
     @DisplayName("한성대 종합정보시스템 크롤링 테스트")
@@ -44,18 +40,6 @@ class UsersCrawlingServiceTest {
         assertNotNull(response, "응답 객체는 null이 아니어야 합니다.");
         assertNotNull(response.userInfo(), "사용자 정보는 null이 아니어야 합니다.");
         assertNotNull(response.grades(), "성적 정보는 null이 아니어야 합니다.");
-
-        // 콘솔에 결과 출력 (가장 중요한 부분)
-        System.out.println("--- 크롤링 결과 ---");
-        try {
-            // DTO 객체를 예쁜 JSON 형식의 문자열로 변환하여 출력
-            String responseAsJson = objectMapper.writeValueAsString(response);
-            System.out.println(responseAsJson);
-        } catch (JsonProcessingException e) {
-            // 변환 실패 시 그냥 객체 toString() 결과 출력
-            System.out.println(response.toString());
-        }
-        System.out.println("--------------------");
 
         // 추가 검증
         assertNotNull(response.userInfo().name(), "사용자 이름이 파싱되어야 합니다.");

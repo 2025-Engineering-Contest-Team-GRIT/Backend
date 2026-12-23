@@ -1,0 +1,14 @@
+// 기본 검사에서는 외부 서비스를 호출하거나 로컬 앱 DB를 여는 테스트를 실행하지 않는다.
+allprojects {
+    tasks.withType(Test).configureEach {
+        exclude '**/GuidanceApplicationTests.class', '**/CourseEmbeddingServiceTest.class'
+        environment 'RUN_GRADUATION_PORTAL_TEST', 'false'
+        environment 'RUN_PERSONAL_PORTAL_TEST', 'false'
+        environment 'RUN_CURRICULUM_LIVE_TEST', 'false'
+        environment 'SPRING_PROFILES_ACTIVE', 'test'
+        environment 'SPRING_DATASOURCE_URL', 'jdbc:h2:mem:hangil_harness;DB_CLOSE_DELAY=-1'
+        environment 'SPRING_DATASOURCE_DRIVER_CLASS_NAME', 'org.h2.Driver'
+        environment 'SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT', 'org.hibernate.dialect.H2Dialect'
+        environment 'SPRING_JPA_HIBERNATE_DDL_AUTO', 'create-drop'
+    }
+}
