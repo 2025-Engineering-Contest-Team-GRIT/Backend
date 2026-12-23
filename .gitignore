@@ -40,3 +40,10 @@ out/
 
 ### ssl인증서 ###
 traefik/letsencrypt/acme.json
+
+# Local harness results
+/.harness/
+/harness/__pycache__/
+
+# Local, derived school catalogue (generated before bootJar)
+/src/main/resources/planner/

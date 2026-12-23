@@ -51,6 +51,12 @@ public class SimulationService {
      */
     public SimulationDto.SimulationDataResponseDto getSimulationData(String studentId) {
         GraduationResponseDto dashboardData = graduationService.getDashboardData(studentId);
+        // The simulation only needs credits, not the student's private graduation checklist.
+        dashboardData = GraduationResponseDto.builder()
+                .totalCompletedCredits(dashboardData.getTotalCompletedCredits())
+                .totalRequiredCredits(dashboardData.getTotalRequiredCredits())
+                .trackProgressList(dashboardData.getTrackProgressList())
+                .certifications(dashboardData.getCertifications()).build();
         Users user = usersRepository.findByStudentId(studentId)
                 .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다. 학번: " + studentId));
 

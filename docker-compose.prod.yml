@@ -81,6 +81,9 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_URL=${POSTGRES_URL}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - HANSUNG_ID=${HANSUNG_ID:-}
+      - HANSUNG_PW=${HANSUNG_PW:-}
+      - CURRICULUM_ADMIN_KEY=${CURRICULUM_ADMIN_KEY:-}
       - SPRING_PROFILES_ACTIVE=dev
     labels:
       - "traefik.enable=true"

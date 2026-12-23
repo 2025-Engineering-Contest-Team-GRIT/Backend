@@ -16,7 +16,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import grit.guidance.domain.roadmap.planner.PlannerAcademicStore;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import java.util.*;
+import static grit.guidance.domain.graduation.service.GraduationRules.*;
 
 @Slf4j
 @Service
@@ -29,82 +37,82 @@ public class GraduationService {
     private final CrawlingGraduationRepository crawlingGraduationRepository;
     private final UserTrackRepository userTrackRepository;
 
+    private final PlannerAcademicStore academic;
+    private final EntityManager em;
+    private final ObjectMapper mapper;
+
+    private Users owner(String id) {
+        return usersRepository.findByStudentId(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+    }
+
+    public record Update(long version, Input input) {}
+
+    @Transactional
+    public GraduationResponseDto update(String id, Update update) {
+        Users user=owner(id);
+        try {
+            target(update.input());
+        } catch(IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        em.lock(user,LockModeType.PESSIMISTIC_WRITE);
+        var row=em.find(GraduationProfile.class,user.getId());
+        if (row==null) {
+            row=new GraduationProfile();
+            row.owner=user;
+        }
+        if (row.revision!=update.version()) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        try {
+            row.payload=mapper.writeValueAsString(update.input());
+        } catch(JsonProcessingException ex) {
+            throw new IllegalStateException("졸업 기준 저장 오류");
+        }
+        row.revision++;
+        if (!em.contains(row)) em.persist(row);
+        return getDashboardData(id);
+    }
+
+    private static DetailedCreditDto detail(Integer value,int required) {
+        return new DetailedCreditDto(value==null?0:value,required);
+    }
+
     public GraduationResponseDto getDashboardData(String studentId) {
-        Users user = usersRepository.findByStudentId(studentId)
-                .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다. 학번: " + studentId));
+        Users user=owner(studentId);
+        var settings=em.find(GraduationProfile.class,user.getId());
+        var crawlingData=crawlingGraduationRepository.findByUsers(user)
+                .orElseGet(()->CrawlingGraduation.builder().users(user).build());
+        var requirement=graduationRequirementRepository.findByUsers(user)
+                .orElseGet(()->GraduationRequirement.builder().users(user)
+                        .capstoneCompleted(false).thesisSubmitted(false).awardOrCertificateReceived(false).build());
+        Input input;
+        PlannerAcademicStore.Records records;
+        try {
+            records=academic.find(user).orElseGet(()->new PlannerAcademicStore.Records(
+                    userTrackRepository.findByUsers(user).stream().sorted(Comparator.comparing(t->t.getTrackType()))
+                        .map(t->t.getTrack().getTrackName()).toList(),List.of(),false,false));
+            // 학번은 최초 제안에만 사용한다. 교육과정 조회 연도나 첫 성적 연도를 입학 연도로 저장하지 않는다.
+            int guessed=studentId.matches("[0-9]{7}")?2000+Integer.parseInt(studentId.substring(0,2)):0;
+            input=settings==null ? new Input(guessed>=2015 && guessed<=2026?guessed:2026,
+                    "NEW",records.tracks().size()==1?"DEEP":"DUAL",null,null,null,null,null,null,null)
+                    :mapper.readValue(settings.payload,Input.class);
+        } catch(JsonProcessingException ex) {
+            throw new IllegalStateException("졸업 기준 조회 오류");
+        }
+        var result=assess(input,settings!=null,crawlingData,
+                records.graded() && user.getGpa()!=null?user.getGpa().doubleValue():null,
+                records.tracks(),records.history(),records.classified());
+        var thresholds=target(input);
+        List<TrackProgressDto> trackProgressList=new ArrayList<>();
+        for(int k=0;k<thresholds.tracks().size();k++) {
+            var t=thresholds.tracks().get(k);
+            String name=k<records.tracks().size()?records.tracks().get(k):(k+1)+"전공 미확인";
+            trackProgressList.add(TrackProgressDto.builder().trackName(name).category("트랙")
+                .majorBasic(detail(k==0?crawlingData.getTrack1MajorBasic():crawlingData.getTrack2MajorBasic(),t.basic()))
+                .majorRequired(detail(k==0?crawlingData.getTrack1MajorRequired():crawlingData.getTrack2MajorRequired(),t.required()))
+                .majorSubtotal(detail(k==0?crawlingData.getTrack1MajorSubtotal():crawlingData.getTrack2MajorSubtotal(),t.subtotal()))
+                .build());
+        }
 
-        // 1. 크롤링된 학점 정보 조회
-        CrawlingGraduation crawlingData = crawlingGraduationRepository.findByUsers(user)
-                .orElseThrow(() -> new IllegalStateException("크롤링된 졸업 데이터를 찾을 수 없습니다. 먼저 크롤링을 수행해주세요."));
-
-        // 2. 졸업 인증 요건 조회
-        GraduationRequirement requirement = graduationRequirementRepository.findByUsers(user)
-                .orElse(GraduationRequirement.builder()
-                        .users(user)
-                        .capstoneCompleted(false)
-                        .thesisSubmitted(false)
-                        .awardOrCertificateReceived(false)
-                        .build());
-
-        // 3. 트랙별 DTO 생성 (크롤링 데이터 활용)
-        List<String> orderedTrackNames = userTrackRepository.findByUsers(user).stream()
-                .sorted((a, b) -> a.getTrackType().name().compareTo(b.getTrackType().name()))
-                .map(ut -> ut.getTrack().getTrackName())
-                .toList();
-
-        // 트랙1 상세 학점
-        DetailedCreditDto track1MajorBasic = DetailedCreditDto.builder()
-                .completedCredits(crawlingData.getTrack1MajorBasic())
-                .requiredCredits(3)
-                .build();
-
-        DetailedCreditDto track1MajorRequired = DetailedCreditDto.builder()
-                .completedCredits(crawlingData.getTrack1MajorRequired())
-                .requiredCredits(15)
-                .build();
-
-        DetailedCreditDto track1MajorSubtotal = DetailedCreditDto.builder()
-                .completedCredits(crawlingData.getTrack1MajorSubtotal())
-                .requiredCredits(39)
-                .build();
-
-        // 트랙1 진행 상황
-        TrackProgressDto track1Progress = TrackProgressDto.builder()
-                .trackName(orderedTrackNames.get(0))
-                .category("트랙")
-                .majorBasic(track1MajorBasic)
-                .majorRequired(track1MajorRequired)
-                .majorSubtotal(track1MajorSubtotal)
-                .build();
-
-        // 트랙2 상세 학점
-        DetailedCreditDto track2MajorBasic = DetailedCreditDto.builder()
-                .completedCredits(crawlingData.getTrack2MajorBasic())
-                .requiredCredits(3)
-                .build();
-
-        DetailedCreditDto track2MajorRequired = DetailedCreditDto.builder()
-                .completedCredits(crawlingData.getTrack2MajorRequired())
-                .requiredCredits(15)
-                .build();
-
-        DetailedCreditDto track2MajorSubtotal = DetailedCreditDto.builder()
-                .completedCredits(crawlingData.getTrack2MajorSubtotal())
-                .requiredCredits(39)
-                .build();
-
-        // 트랙2 진행 상황
-        TrackProgressDto track2Progress = TrackProgressDto.builder()
-                .trackName(orderedTrackNames.get(1))
-                .category("트랙")
-                .majorBasic(track2MajorBasic)
-                .majorRequired(track2MajorRequired)
-                .majorSubtotal(track2MajorSubtotal)
-                .build();
-
-        List<TrackProgressDto> trackProgressList = List.of(track1Progress, track2Progress);
-
-        // 4. 졸업 인증 상태 DTO 생성
         List<CertificationStatusDto> certifications = List.of(
                 CertificationStatusDto.builder().certificationName("캡스톤디자인 발표회 작품 출품").isCompleted(requirement.getCapstoneCompleted()).build(),
                 CertificationStatusDto.builder().certificationName("졸업 논문").isCompleted(requirement.getThesisSubmitted()).build(),
@@ -113,8 +121,9 @@ public class GraduationService {
 
         // 5. 최종 응답 DTO 생성 및 반환
         return GraduationResponseDto.builder()
-                .totalCompletedCredits(crawlingData.getTotalCompletedCredits())
-                .totalRequiredCredits(crawlingData.getTotalMajorRequired())
+                .totalCompletedCredits(Objects.requireNonNullElse(crawlingData.getTotalCompletedCredits(),0))
+                .totalRequiredCredits(thresholds.credits())
+                .audit(result).version(settings==null?0:settings.revision)
                 .trackProgressList(trackProgressList)
                 .certifications(certifications)
                 .build();
@@ -125,8 +134,7 @@ public class GraduationService {
         // ⭐ 졸업 요건 상태 업데이트 로직 구현
         @Transactional
         public void updateCertificationStatus(String studentId, String type, boolean isCompleted) {
-            Users user = usersRepository.findByStudentId(studentId)
-                    .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다. 학번: " + studentId));
+            Users user=owner(studentId);
 
             GraduationRequirement requirement = graduationRequirementRepository.findByUsers(user)
                     .orElseThrow(() -> new IllegalStateException("졸업 요건 정보를 찾을 수 없습니다."));
@@ -149,6 +157,5 @@ public class GraduationService {
             }
 
             graduationRequirementRepository.save(requirement); // 변경된 상태 저장
-            log.info("사용자 {}의 졸업 요건 '{}' 상태가 '{}'로 업데이트되었습니다.", studentId, type, isCompleted);
         }
     }

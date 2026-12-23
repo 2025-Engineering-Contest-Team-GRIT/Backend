@@ -2,6 +2,7 @@ package grit.guidance.domain.user.dto;
 
 import grit.guidance.domain.course.entity.Semester;
 import java.util.List;
+import grit.guidance.domain.graduation.entity.PortalGraduation;
 
 // 최종 크롤링 결과를 담는 DTO
 public record HansungDataResponse(
@@ -11,5 +12,6 @@ public record HansungDataResponse(
         List<String> enrolledCourseNames,
         String timetableJson,
         Integer grade,
-        Semester semester
+        Semester semester,
+        PortalGraduation graduation
 ) {}

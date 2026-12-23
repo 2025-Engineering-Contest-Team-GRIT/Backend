@@ -23,14 +23,13 @@ public class UserSyncController {
     @PostMapping("/sync")
     public ResponseEntity<Map<String, String>> syncUserData(@RequestBody UserSyncRequestDto requestDto) {
 
-        log.info("API 요청 수신: studentId='{}'", requestDto.studentId());
-
         try {
             userAcademicInfoSyncService.syncHansungInfo(requestDto.studentId(), requestDto.password());
             return ResponseEntity.ok(Map.of("message", "사용자 정보 동기화가 성공적으로 완료되었습니다."));
         } catch (Exception e) {
             // 크롤링 로그인 실패 등 서비스에서 발생한 예외를 처리
-            return ResponseEntity.badRequest().body(Map.of("message", "사용자 정보 동기화에 실패했습니다.", "error", e.getMessage()));
+            log.warn("학사 정보 동기화 요청 실패");
+            return ResponseEntity.badRequest().body(Map.of("message", "사용자 정보 동기화에 실패했습니다."));
         }
     }
 }
