@@ -83,6 +83,52 @@ class GraduationApiTest {
         assertThat(revised.checks()).anyMatch(c -> c.label().equals("총 취득학점") && c.actual()==102);
     }
 
+    @Test void earlySemesterPointsAndFailureFallbacksStaySeparate() {
+        var student = users.saveAndFlush(Users.builder().studentId("early").build());
+        users.saveAndFlush(Users.builder().studentId("other").build());
+        var mapper = new ObjectMapper();
+        var service = new GraduationService(users,requirements,credits,tracks,new PlannerAcademicStore(em,mapper),em,mapper);
+        service.update("early",new GraduationService.Update(0,new GraduationRules.Input(
+                2025,"NEW","DUAL",111,3,null,null,null,null,null)));
+        var noAssessment = new PortalGraduation(null,null,"A","PENDING","B","PASS",10L);
+        var row = CrawlingGraduation.builder().users(student).build();
+        row.refreshPortal(noAssessment.withHsPoints(350,"OK"));
+        credits.saveAndFlush(row);
+        em.clear();
+        var first = service.getDashboardData("early").getAudit();
+        assertThat(first.portal().source()).isEqualTo("HS");
+        assertThat(first.portal().points()).isEqualTo(350);
+        assertThat(first.portal().date()).isNull();
+        assertThat(first.checks()).anyMatch(c -> c.label().contains("포인트") && c.missing()==450
+                && c.basis().equals("HS포털 졸업 인정"));
+        assertThat(service.getDashboardData("other").getAudit().portal()).isNull();
+
+        row = credits.findByUsers(users.findByStudentId("early").orElseThrow()).orElseThrow();
+        row.refreshPortal(noAssessment.withHsPoints(null,"DUPLICATED"));
+        em.flush();
+        em.clear();
+        var fallback = service.getDashboardData("early").getAudit();
+        assertThat(fallback.portal().points()).isNull();
+        assertThat(fallback.portal().hs()).isEqualTo("DUPLICATED");
+        assertThat(fallback.portal().previous().points()).isEqualTo(350);
+        assertThat(fallback.checks()).anyMatch(c -> c.label().contains("포인트") && c.actual()==111
+                && c.basis().equals("직접 입력"));
+
+        row = credits.findByUsers(users.findByStudentId("early").orElseThrow()).orElseThrow();
+        var assessment = new PortalGraduation(600,"2026-12-01","A","PASS","B","PASS",10L);
+        row.refreshPortal(assessment.withHsPoints(null,"UNAVAILABLE"));
+        var official = service.getDashboardData("early").getAudit();
+        assertThat(official.portal().points()).isEqualTo(600);
+        assertThat(official.portal().source()).isEqualTo("ASSESSMENT");
+        assertThat(official.portal().date()).isEqualTo("2026-12-01");
+        row.refreshPortal(assessment.withHsPoints(0,"OK"));
+        var updated = service.getDashboardData("early").getAudit();
+        assertThat(updated.portal().points()).isZero();
+        assertThat(updated.portal().date()).isNull();
+        assertThat(updated.portal().previous()).isNull();
+        assertThat(updated.input().points()).isEqualTo(111);
+    }
+
     @Test void ownerAndVersion() throws Exception {
         users.saveAndFlush(Users.builder().studentId("alpha").build());
         users.saveAndFlush(Users.builder().studentId("beta").build());

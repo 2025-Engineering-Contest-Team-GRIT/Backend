@@ -33,6 +33,7 @@ public class UsersCrawlingService {
 
     private final ObjectMapper objectMapper;
     private final HansungPortalClient portalClient;
+    private final HsPortalPoints hsPortalPoints;
 
     private static final String HANSUNG_INFO_URL = "https://info.hansung.ac.kr";
 
@@ -41,7 +42,7 @@ public class UsersCrawlingService {
      */
     public HansungDataResponse fetchHansungData(String studentId, String password) throws Exception {
         try (var session = signIn(studentId, password)) {
-            return session.academic();
+            return session.academic(password);
         }
     }
 
@@ -85,12 +86,16 @@ public class UsersCrawlingService {
             this.studentId = studentId;
         }
 
-        HansungDataResponse academic() throws Exception {
+        HansungDataResponse academic(String password) throws Exception {
             try {
-                return fetchAcademicData(client, studentId);
+                return fetchAcademicData(client, studentId, password);
             } catch (HttpClientErrorException.Forbidden e) {
                 throw new PortalAccessBlockedException();
             }
+        }
+
+        PortalGraduation graduation(String password) {
+            return linkPoints(graduation(), studentId, password);
         }
 
         PortalGraduation graduation() {
@@ -101,6 +106,13 @@ public class UsersCrawlingService {
         @Override public void close() {
             logoutFromHansung(client);
         }
+    }
+
+    // 개인의 종정시 인증 및 학사 연동이 확인된 후에만 별도 HS포털 세션을 만든다.
+    private PortalGraduation linkPoints(PortalGraduation snapshot, String studentId, String password) {
+        if (snapshot == null) return null;
+        var points = hsPortalPoints.fetch(studentId, password);
+        return snapshot.withHsPoints(points.value(), points.state());
     }
 
     private PortalGraduation fetchGraduation(RestTemplate client, UserInfoResponse profile) {
@@ -126,7 +138,7 @@ public class UsersCrawlingService {
         }
     }
 
-    private HansungDataResponse fetchAcademicData(RestTemplate restTemplate, String studentId) throws Exception {
+    private HansungDataResponse fetchAcademicData(RestTemplate restTemplate, String studentId, String password) throws Exception {
         // 2. 메인 페이지 GET (사용자 정보 파싱)
         ResponseEntity<byte[]> mainPageResponse = restTemplate.getForEntity(
                 HANSUNG_INFO_URL + "/jsp_21/index.jsp",
@@ -176,7 +188,7 @@ public class UsersCrawlingService {
                 timetableJson,
                 grade,
                 semester,
-                fetchGraduation(restTemplate, userInfo)
+                linkPoints(fetchGraduation(restTemplate, userInfo), studentId, password)
         );
     }
 
