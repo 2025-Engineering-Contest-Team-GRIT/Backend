@@ -63,7 +63,7 @@ public class CrawlingGraduation extends BaseEntity {
     private PortalGraduation portal;
 
     public void refreshPortal(PortalGraduation snapshot) {
-        if (snapshot != null) portal = snapshot;
+        if (snapshot != null) portal = snapshot.preserveLastReading(portal);
     }
 
     @Builder

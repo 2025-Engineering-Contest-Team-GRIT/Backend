@@ -2,6 +2,7 @@
 allprojects {
     tasks.withType(Test).configureEach {
         exclude '**/GuidanceApplicationTests.class', '**/CourseEmbeddingServiceTest.class'
+        environment 'RUN_HS_POINTS_LIVE_TEST', 'false'
         environment 'RUN_GRADUATION_PORTAL_TEST', 'false'
         environment 'RUN_PERSONAL_PORTAL_TEST', 'false'
         environment 'RUN_CURRICULUM_LIVE_TEST', 'false'

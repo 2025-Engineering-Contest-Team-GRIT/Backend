@@ -13,7 +13,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class GraduationPortalLiveTest {
     @Test void readsMyAssessmentAndRequirements() {
         var env = Dotenv.load();
-        var crawler = new UsersCrawlingService(new ObjectMapper(), new HansungPortalClient());
+        var crawler = new UsersCrawlingService(new ObjectMapper(), new HansungPortalClient(),
+                org.mockito.Mockito.mock(HsPortalPoints.class));
         PortalGraduation result;
         try (var session = crawler.signIn(env.get("HANSUNG_ID"),env.get("HANSUNG_PW"))) {
             result = session.graduation();

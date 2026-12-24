@@ -63,10 +63,10 @@ public class LoginService {
                     boolean full = crawlingConditionService.shouldCrawl(existingUser);
                     try {
                         if (full) {
-                            saveOrUpdateAllUserData(studentId, session.academic());
+                            saveOrUpdateAllUserData(studentId, session.academic(password));
                         } else {
                             // 학기 성적 갱신 주기(30일) 사이에도 졸업 인증과 인정점수는 달라진다.
-                            var snapshot = session.graduation();
+                            var snapshot = session.graduation(password);
                             if (snapshot != null) {
                                 var record = crawlingGraduationRepository.findByUsers(existingUser)
                                         .orElseGet(() -> CrawlingGraduation.builder().users(existingUser).build());

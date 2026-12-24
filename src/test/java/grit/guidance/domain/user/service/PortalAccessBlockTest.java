@@ -30,7 +30,7 @@ class PortalAccessBlockTest {
             .getBytes(StandardCharsets.UTF_8);
 
     private final HansungPortalClient portalClient = mock(HansungPortalClient.class);
-    private final UsersCrawlingService crawler = new UsersCrawlingService(new ObjectMapper(), portalClient);
+    private final UsersCrawlingService crawler = new UsersCrawlingService(new ObjectMapper(), portalClient, mock(HsPortalPoints.class));
     private MockRestServiceServer portal;
 
     @BeforeEach

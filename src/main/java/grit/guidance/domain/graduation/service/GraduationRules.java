@@ -89,7 +89,8 @@ public final class GraduationRules {
         add(checks,"등록 학기",input.terms(),t.terms(),"학기","직접 입력");
         proof(checks,"졸업 심사 학기 등록",input.registered());
         if (portal != null && portal.points() != null) {
-            add(checks,"비교과 인정 포인트",portal.points(),t.points(),"P","종정시 졸업 가사정");
+            add(checks,"비교과 인정 포인트",portal.points(),t.points(),"P",
+                    "HS".equals(portal.source()) ? "HS포털 졸업 인정" : "종정시 졸업 가사정");
         } else {
             add(checks,"비교과 인정 포인트",input.points(),t.points(),"P","직접 입력");
         }

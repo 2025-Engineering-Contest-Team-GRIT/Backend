@@ -28,7 +28,8 @@ class GraduationSyncTest {
     private final RestTemplate client = new RestTemplate();
     private final MockRestServiceServer portal = MockRestServiceServer.bindTo(client).build();
     private final HansungPortalClient factory = mock(HansungPortalClient.class);
-    private final UsersCrawlingService crawler = new UsersCrawlingService(new ObjectMapper(), factory);
+    private final HsPortalPoints hs = mock(HsPortalPoints.class);
+    private final UsersCrawlingService crawler = new UsersCrawlingService(new ObjectMapper(), factory, hs);
 
     private ResponseCreator page(String html) {
         return withSuccess(html.getBytes(Charset.forName("EUC-KR")), MediaType.TEXT_HTML);
@@ -49,6 +50,7 @@ class GraduationSyncTest {
 
     @Test void normalLoginReusesSessionWithoutRecrawlingCourses() {
         start();
+        when(hs.fetch("example","example")).thenReturn(new HsPortalPoints.Reading(0,"OK"));
         graduation(page(PANEL+GraduationPortalTest.REQUIRED),page(PANEL+GraduationPortalTest.REVIEW));
         var users = mock(UsersRepository.class);
         var credits = mock(CrawlingGraduationRepository.class);
@@ -62,6 +64,9 @@ class GraduationSyncTest {
         assertThat(service.login(new LoginRequest("example","example")).isNewUser()).isFalse();
         verify(credits).save(row);
         assertThat(row.getPortal().points()).isEqualTo(1010);
+        assertThat(row.getPortal().hsPoints()).isZero();
+        assertThat(row.getPortal().forTracks(java.util.List.of()).points()).isZero();
+        verify(hs).fetch("example","example");
         assertThat(row.getPortal().first()).isEqualTo("PASS");
         assertThat(row.getTotalCompletedCredits()).isEqualTo(120);
         verify(factory,times(1)).createRestTemplate();
@@ -70,6 +75,7 @@ class GraduationSyncTest {
 
     @Test void fullSyncHandlesUnavailableAssessmentIndependently() throws Exception {
         start();
+        when(hs.fetch("example","example")).thenReturn(new HsPortalPoints.Reading(352,"OK"));
         portal.expect(requestTo(ROOT+"/jsp_21/student/grade/total_grade.jsp"))
                 .andRespond(page(PANEL+"<div id='div_total'><div class='div_total_subdiv'><dl><dt>취득학점</dt><dd>89</dd></dl></div></div>"));
         portal.expect(requestTo(ROOT+"/jsp_21/student/kyomu/dae_sigan_main_data.jsp"))
@@ -77,8 +83,24 @@ class GraduationSyncTest {
         graduation(page(PANEL+GraduationPortalTest.REQUIRED), withStatus(HttpStatus.FORBIDDEN));
         var result = crawler.fetchHansungData("example","example");
         assertThat(result.graduation().points()).isNull();
+        assertThat(result.graduation().forTracks(java.util.List.of()).points()).isEqualTo(352);
+        verify(hs).fetch("example","example");
         assertThat(result.graduation().first()).isEqualTo("PASS");
         assertThat(result.grades().creditSummary()).containsEntry("취득학점","89");
+        portal.verify();
+    }
+
+    @Test void unavailableHsSessionKeepsTheUniversityAssessment() {
+        start();
+        graduation(page(PANEL+GraduationPortalTest.REQUIRED),page(PANEL+GraduationPortalTest.REVIEW));
+        when(hs.fetch("example","example")).thenReturn(new HsPortalPoints.Reading(null,"DUPLICATED"));
+        try (var session = crawler.signIn("example","example")) {
+            var linked = session.graduation("example").forTracks(java.util.List.of("전공A","전공B"));
+            assertThat(linked.points()).isEqualTo(1010);
+            assertThat(linked.source()).isEqualTo("ASSESSMENT");
+            assertThat(linked.hs()).isEqualTo("DUPLICATED");
+            assertThat(linked.primary()).isEqualTo("PASS");
+        }
         portal.verify();
     }
 
@@ -97,6 +119,7 @@ class GraduationSyncTest {
         when(factory.createRestTemplate()).thenReturn(client);
         portal.expect(requestTo(ROOT+"/servlet/s_gong.gong_login_ssl")).andRespond(withSuccess());
         assertThrows(IllegalArgumentException.class,()->crawler.signIn("example","example"));
+        verifyNoInteractions(hs);
         portal.verify();
     }
 }
